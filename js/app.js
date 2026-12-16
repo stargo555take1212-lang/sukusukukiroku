@@ -851,6 +851,10 @@ function renderFeedingItemEdit(item, f) {
 
 function setupGrowthScreen() {
   document.getElementById('growth-date-input').value = todayDateStr();
+  document.getElementById('milestone-add-btn').addEventListener('click', addCustomMilestone);
+  document.getElementById('milestone-add-input').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.isComposing) addCustomMilestone();
+  });
   document.getElementById('growth-save-btn').addEventListener('click', async (e) => {
     const date = document.getElementById('growth-date-input').value;
     const weight = parseInt(document.getElementById('growth-weight-input').value, 10);
@@ -904,6 +908,8 @@ function renderGrowthScreen() {
 const MILESTONE_DEFS = [
   { key: 'neckSupport', label: '首すわり' },
   { key: 'rollOver', label: '寝返り' },
+  { key: 'babyFood', label: '離乳食開始' },
+  { key: 'commandoCrawl', label: 'ずりばい' },
   { key: 'sitting', label: 'お座り' },
   { key: 'crawling', label: 'ハイハイ' },
   { key: 'standingHold', label: 'つかまり立ち' },
@@ -912,32 +918,80 @@ const MILESTONE_DEFS = [
   { key: 'firstWord', label: '意味のある単語1個' },
 ];
 
+// 自由に追加した項目は、既存のMilestonesシートに「custom:<作成時刻ms>:<項目名>」というキーで保存する。
+// 未達成(日付なし)の間も項目として残すため、日付が空の行も持つ
+const CUSTOM_MILESTONE_PREFIX = 'custom:';
+
+function parseCustomMilestoneKey(key) {
+  const m = /^custom:(\d+):([\s\S]+)$/.exec(String(key));
+  return m ? { key: String(key), createdAt: Number(m[1]), label: m[2], custom: true } : null;
+}
+
+function getMilestoneDefs() {
+  const customs = Data.getMilestones()
+    .map((m) => parseCustomMilestoneKey(m.milestone))
+    .filter(Boolean)
+    .sort((a, b) => a.createdAt - b.createdAt);
+  return [...MILESTONE_DEFS, ...customs];
+}
+
+async function addCustomMilestone() {
+  const input = document.getElementById('milestone-add-input');
+  const btn = document.getElementById('milestone-add-btn');
+  if (btn.disabled) return; // 追加処理中のEnter連打で二重登録しない
+  const label = input.value.trim();
+  if (!label) { alert('項目名を入力してください'); return; }
+  if (getMilestoneDefs().some((d) => d.label === label)) {
+    alert('同じ名前の項目がすでにあります');
+    return;
+  }
+  const key = `${CUSTOM_MILESTONE_PREFIX}${Date.now()}:${label}`;
+  setButtonBusy(btn, true, '追加中…');
+  try {
+    await Data.saveMilestone({ milestone: key, date: '' });
+    input.value = '';
+    renderMilestoneList();
+  } catch (err) {
+    // 通信が不安定なだけで実際は保存できている場合があるため、取り直して確認する
+    const recovered = await resyncAfterError(
+      () => Data.getMilestones().some((x) => x.milestone === key),
+    );
+    if (recovered) input.value = '';
+    else alert('追加に失敗しました: ' + err.message);
+  } finally {
+    setButtonBusy(btn, false);
+  }
+}
+
 function renderMilestoneList() {
   const container = document.getElementById('milestone-list');
   const milestones = Data.getMilestones();
   const birthdate = Data.getChild().birthdate;
   container.innerHTML = '';
 
-  MILESTONE_DEFS.forEach((def) => {
+  getMilestoneDefs().forEach((def) => {
     const record = milestones.find((m) => m.milestone === def.key);
-    const dateVal = record ? toDateOnly(record.date) : '';
+    const dateVal = record && record.date ? toDateOnly(record.date) : '';
 
     const row = document.createElement('div');
     row.className = 'milestone-row';
     row.innerHTML = `
       <div class="milestone-top">
         <span class="milestone-check">${dateVal ? '✅' : '⬜'}</span>
-        <span class="milestone-label">${def.label}</span>
+        <span class="milestone-label"></span>
         <span class="milestone-age">${calcAgeAtDateText(birthdate, dateVal)}</span>
       </div>
       <div class="milestone-bottom">
         <input type="date" value="${dateVal}">
-        <button class="record-action" aria-label="保存">💾</button>
+        <button class="record-action" data-action="save" aria-label="保存">💾</button>
+        ${def.custom ? '<button class="record-action" data-action="delete" aria-label="項目を削除">🗑️</button>' : ''}
       </div>
     `;
+    // 項目名はユーザー入力のことがあるため、HTMLとして解釈させない
+    row.querySelector('.milestone-label').textContent = def.label;
     const input = row.querySelector('input[type="date"]');
     const ageEl = row.querySelector('.milestone-age');
-    const saveBtn = row.querySelector('.record-action');
+    const saveBtn = row.querySelector('[data-action="save"]');
     // 保存前でも、日付を選んだ時点でその日の月齢をプレビュー表示する
     input.addEventListener('change', () => {
       ageEl.textContent = calcAgeAtDateText(birthdate, input.value);
@@ -947,7 +1001,8 @@ function renderMilestoneList() {
       if (newDate === dateVal) return; // 変更がなければ何もしない
       setButtonBusy(saveBtn, true, '…');
       try {
-        if (newDate) {
+        if (newDate || def.custom) {
+          // 追加項目は日付を消しても項目自体は残す(日付を空で保存)
           await Data.saveMilestone({ milestone: def.key, date: newDate });
         } else if (record) {
           await Data.deleteMilestone(def.key);
@@ -957,7 +1012,8 @@ function renderMilestoneList() {
         // 通信が不安定なだけで実際は保存できている場合があるため、取り直して確認する
         const recovered = await resyncAfterError(() => {
           const m = Data.getMilestones().find((x) => x.milestone === def.key);
-          return newDate ? !!(m && toDateOnly(m.date) === newDate) : !m;
+          if (newDate) return !!(m && toDateOnly(m.date) === newDate);
+          return def.custom ? !!(m && !m.date) : !m;
         });
         if (!recovered) {
           alert('保存に失敗しました: ' + err.message);
@@ -965,6 +1021,26 @@ function renderMilestoneList() {
         }
       }
     });
+
+    const deleteBtn = row.querySelector('[data-action="delete"]');
+    if (deleteBtn) {
+      deleteBtn.addEventListener('click', async () => {
+        if (!confirm(`「${def.label}」の項目を削除しますか？`)) return;
+        setButtonBusy(deleteBtn, true, '…');
+        try {
+          await Data.deleteMilestone(def.key);
+          renderMilestoneList();
+        } catch (err) {
+          const recovered = await resyncAfterError(
+            () => !Data.getMilestones().some((x) => x.milestone === def.key),
+          );
+          if (!recovered) {
+            alert('削除に失敗しました: ' + err.message);
+            setButtonBusy(deleteBtn, false);
+          }
+        }
+      });
+    }
     container.appendChild(row);
   });
 }

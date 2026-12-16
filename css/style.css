@@ -285,6 +285,9 @@ input[type="text"], input[type="number"], input[type="date"], input[type="time"]
 .milestone-age { font-size: 11px; color: var(--c-pink-600); font-weight: 700; flex-shrink: 0; white-space: nowrap; }
 .milestone-bottom { display: flex; align-items: center; gap: 8px; }
 .milestone-row input[type="date"] { width: auto; flex: 1; font-size: 12px; padding: 7px 8px; }
+.milestone-add { display: flex; gap: 8px; margin-top: 10px; }
+.milestone-add input { flex: 1; min-width: 0; }
+.milestone-add .btn { width: auto; flex-shrink: 0; margin: 0; padding-left: 18px; padding-right: 18px; }
 
 /* ---------- Growth ---------- */
 .growth-current-value { font-size: 21px; font-weight: 700; margin: 0 0 6px; }
